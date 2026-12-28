@@ -1,8 +1,11 @@
 # -*- mode: python ; coding: utf-8 -*-
+import sys
 from pathlib import Path
+import PySide6
 from PySide6.QtCore import QLibraryInfo
 
 root = Path(SPECPATH).parent
+pyside_root = Path(PySide6.__file__).resolve().parent.parent
 qml_root = Path(QLibraryInfo.path(QLibraryInfo.QmlImportsPath))
 
 datas = [(str(root / "fonts"), "fonts")]
@@ -13,7 +16,7 @@ if (root / "tilcayo").is_dir():
 for qml_sub in ("QtCore", "QtQuick", "QtMultimedia"):
     src = qml_root / qml_sub
     if src.is_dir():
-        datas.append((str(src), f"PySide6/qml/{qml_sub}"))
+        datas.append((str(src), str(src.relative_to(pyside_root))))
 
 icon_file = root / "windows" / "matsenger.ico"
 
@@ -58,7 +61,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
-    icon=str(icon_file) if icon_file.is_file() else None,
+    icon=str(icon_file) if (sys.platform == "win32" and icon_file.is_file()) else None,
 )
 coll = COLLECT(
     exe,
