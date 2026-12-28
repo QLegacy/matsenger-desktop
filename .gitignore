@@ -1,0 +1,22 @@
+# секреты и данные
+.env
+*.db
+*.db-wal
+*.db-shm
+session.json
+security.log
+ads_seeded.flag
+
+# пользовательские файлы и кэш
+filestore/
+uploads/
+tilcayo/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# бэкапы от патчей
+*.bak
+*.bak_*
+patch*.py
