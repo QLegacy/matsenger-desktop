@@ -2,6 +2,7 @@
 import json
 import mimetypes
 import shutil
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -14,9 +15,15 @@ from devices import pick
 
 mimetypes.add_type("audio/mp4", ".m4a")
 mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("audio/opus", ".opus")
+mimetypes.add_type("audio/wav", ".wav")
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("video/webm", ".webm")
 
 F = QMediaFormat
-VOICE = [(F.FileFormat.Ogg, F.AudioCodec.Opus, None, ".ogg"), (F.FileFormat.Mpeg4Audio, F.AudioCodec.AAC, None, ".m4a")]
+VOICE = [(F.FileFormat.Ogg, F.AudioCodec.Opus, None, ".ogg"),
+         (F.FileFormat.Mpeg4Audio, F.AudioCodec.AAC, None, ".m4a"),
+         (F.FileFormat.Wave, F.AudioCodec.Wave, None, ".wav")]
 VIDEO = [(F.FileFormat.MPEG4, F.AudioCodec.AAC, F.VideoCodec.H264, ".mp4"),
          (F.FileFormat.WebM, F.AudioCodec.Opus, F.VideoCodec.VP8, ".webm")]
 
@@ -27,7 +34,8 @@ class Recorder(QObject):
     def __init__(self, backend):
         super().__init__(backend)
         self.backend = backend
-        self.dir = tempfile.TemporaryDirectory(prefix="matsenger-rec-")
+        self.dir = tempfile.TemporaryDirectory(prefix="matsenger-rec-", ignore_cleanup_errors=True)
+        self._out_path = ""
         self.session = QMediaCaptureSession(self)
         self.rec = QMediaRecorder(self)
         self.session.setRecorder(self.rec)
@@ -82,7 +90,8 @@ class Recorder(QObject):
             self.camera.start()
         self.rec.setMediaFormat(fmt)
         prefix = "video_note_" if video else "voice_"
-        self.rec.setOutputLocation(QUrl.fromLocalFile(str(Path(self.dir.name) / f"{prefix}{time.time_ns()}{ext}")))
+        self._out_path = str(Path(self.dir.name) / f"{prefix}{time.time_ns()}{ext}")
+        self.rec.setOutputLocation(QUrl.fromLocalFile(self._out_path))
         self.changed.emit()
         self.rec.record()
         self.ping.start()
@@ -150,11 +159,17 @@ class Recorder(QObject):
         if not self._active:
             return
         self._release()
-        path = self.rec.actualLocation().toLocalFile()
+        path = self.rec.actualLocation().toLocalFile() or self._out_path
         if not self._send or not path or not Path(path).is_file():
             return self._reset()
         self._send = False      # второй сигнал остановки не должен отправить повторно
         ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg and getattr(sys, "frozen", False):
+            exe_dir = Path(sys.executable).resolve().parent
+            for cand in (exe_dir / "ffmpeg.exe", exe_dir / "_internal" / "ffmpeg.exe", exe_dir / "ffmpeg"):
+                if cand.is_file():
+                    ffmpeg = str(cand)
+                    break
         if not self._video:
             return self._upload(path)
         if not ffmpeg:

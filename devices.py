@@ -30,7 +30,7 @@ class Devices(QObject):
         for signal in (self.watch.audioInputsChanged, self.watch.audioOutputsChanged, self.watch.videoInputsChanged):
             signal.connect(self.changed.emit)
         self.source, self._level = None, 0.0
-        self.dir = tempfile.TemporaryDirectory(prefix="matsenger-test-")
+        self.dir = tempfile.TemporaryDirectory(prefix="matsenger-test-", ignore_cleanup_errors=True)
 
     @Slot(str, result="QVariantList")
     def names(self, kind):
@@ -70,6 +70,8 @@ class Devices(QObject):
             stream = self.source.start()
 
             def read():
+                if not self.source:
+                    return
                 data = bytes(stream.readAll())
                 size = struct.calcsize(code)
                 values = memoryview(data[:len(data) // size * size]).cast(code)
@@ -85,10 +87,11 @@ class Devices(QObject):
     @Slot(result=str)
     def beep(self):
         path = Path(self.dir.name) / "beep.wav"
-        with wave.open(str(path), "wb") as out:
-            out.setnchannels(1)
-            out.setsampwidth(2)
-            out.setframerate(44100)
-            out.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 2 * math.pi * 440 / 44100)))
-                                     for i in range(44100)))
+        if not path.is_file() or path.stat().st_size == 0:
+            with wave.open(str(path), "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(44100)
+                out.writeframes(b"".join(struct.pack("<h", int(9000 * math.sin(i * 2 * math.pi * 440 / 44100)))
+                                         for i in range(44100)))
         return QUrl.fromLocalFile(str(path)).toString()

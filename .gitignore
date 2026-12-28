@@ -21,3 +21,9 @@ venv/
 *.bak_*
 patch*.py
 *.before-*
+
+#builds
+build/
+dist/
+dist-installer/
+__pycache__/

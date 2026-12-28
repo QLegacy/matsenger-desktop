@@ -2,7 +2,9 @@
 import hashlib
 import json
 import os
+import re
 import shutil
+import sys
 import time
 from pathlib import Path
 
@@ -10,30 +12,73 @@ from PySide6.QtCore import QObject, QStandardPaths, QTimer, QUrl, Property, Sign
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtNetwork import QNetworkReply, QNetworkRequest
 
-DATA = Path.home() / ".matsenger/mdata"     # здесь и сессия, и фото
+def _default_data_dir():
+    if sys.platform == "win32":
+        base = os.environ.get("LOCALAPPDATA") or os.environ.get("APPDATA")
+        if base:
+            return Path(base) / "MatSenger" / "mdata"
+    return Path.home() / ".matsenger/mdata"
+
+
+DATA = _default_data_dir()                  # здесь и сессия, и фото
 ROOT = DATA / "filestore"
 IMAGES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
-UNSAFE = {".desktop", ".sh", ".run", ".appimage", ".jar", ".py", ".pl", ".exe", ".bin"}
+UNSAFE = {
+    ".desktop", ".sh", ".run", ".appimage", ".jar", ".py", ".pl", ".exe", ".bin",
+    ".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh",
+    ".msi", ".msp", ".com", ".scr", ".pif", ".hta", ".lnk", ".reg", ".dll", ".cpl", ".msc",
+}
 
 
 def prepare_data(old_session):
     """Создаёт mdata/ и переносит туда сессию и кэш из старых мест."""
     DATA.mkdir(parents=True, exist_ok=True)
-    os.chmod(DATA, 0o700)
-    old_cache = Path.home() / ".matsenger/macc/filestore"
-    for old, new in ((old_cache, ROOT), (old_session, DATA / "session.json")):
+    if os.name != "nt":
+        os.chmod(DATA, 0o700)
+    moves = [
+        (Path.home() / ".matsenger/macc/filestore", ROOT),
+        (old_session, DATA / "session.json"),
+    ]
+    legacy_data = Path.home() / ".matsenger/mdata"
+    if sys.platform == "win32" and legacy_data != DATA and legacy_data.exists():
+        for item in ("session.json", "accounts.json", "filestore", "tilcayo"):
+            moves.append((legacy_data / item, DATA / item))
+    for old, new in moves:
         try:
             if old.exists() and not new.exists():
                 shutil.move(str(old), str(new))
         except OSError as error:
             print(f"Не удалось перенести {old}: {error}")
-    if (DATA / "session.json").exists():
-        os.chmod(DATA / "session.json", 0o600)
+    session_file = DATA / "session.json"
+    if os.name != "nt" and session_file.exists():
+        os.chmod(session_file, 0o600)
+
+
+_WIN_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WIN_RESERVED = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
 
 
 def clean(name):
-    name = Path(str(name).replace("\\", "/")).name.lstrip(".")
-    return name[-120:] or "file"
+    raw = str(name).replace("\\", "/").split("/")[-1]
+    raw = _WIN_BAD.sub("_", raw).lstrip(".").rstrip(". ")
+    if not raw:
+        return "file"
+    p = Path(raw)
+    stem, suffix = p.stem, p.suffix
+    if len(suffix) > 20:
+        suffix = ""
+        stem = raw
+    max_stem = max(1, 120 - len(suffix))
+    stem = stem[:max_stem].rstrip(". ")
+    if not stem:
+        return "file"
+    if stem.split(".", 1)[0].upper() in _WIN_RESERVED:
+        stem = "_" + stem
+    return stem + suffix
 
 
 CATS = [("img", "Изображения", "#4da3ff"), ("sticker", "Стикеры", "#ffa24d"), ("voice", "Голосовые", "#b6d94c"),
@@ -70,9 +115,10 @@ class FileStore(QObject):
         self.backend, self.url_for = backend, url_for
         self.waiting, self.checked = {}, set()
         ROOT.mkdir(parents=True, exist_ok=True)
-        os.chmod(ROOT, 0o700)  # в кэше личные файлы
+        if os.name != "nt":
+            os.chmod(ROOT, 0o700)  # в кэше личные файлы
         try:
-            self.index = json.loads((ROOT / "index.json").read_text())
+            self.index = json.loads((ROOT / "index.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self.index = {}
         self.redraw = QTimer(self, singleShot=True, interval=150)
@@ -88,8 +134,15 @@ class FileStore(QObject):
 
     def _save_index(self):
         tmp = ROOT / "index.tmp"
-        tmp.write_text(json.dumps(self.index, ensure_ascii=False))
-        tmp.replace(ROOT / "index.json")
+        tmp.write_text(json.dumps(self.index, ensure_ascii=False), encoding="utf-8")
+        for attempt in range(3):
+            try:
+                tmp.replace(ROOT / "index.json")
+                break
+            except PermissionError:
+                if attempt == 2:
+                    raise
+                time.sleep(0.05)
         self.changed.emit()
 
     def _store(self, ident, name, chat, data=None, source=None, etag="", modified="", kind=""):
@@ -264,7 +317,11 @@ class FileStore(QObject):
 
     def _disk(self):
         used = sum(e["size"] for e in self.index.values())
-        return used / shutil.disk_usage(ROOT).total * 100
+        try:
+            total = shutil.disk_usage(ROOT).total
+        except OSError:
+            return 0.0
+        return (used / total * 100) if total > 0 else 0.0
 
     disk = Property(float, _disk, notify=changed)
 

@@ -14,9 +14,12 @@ SESSION = DATA / "session.json"
 def write_private(path, data):
     """Токены дают полный доступ: файл читает только владелец."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
-        json.dump(data, f)
+    if os.name == "nt":
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    else:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
 
 
 class Accounts(QObject):
@@ -27,7 +30,7 @@ class Accounts(QObject):
         self.backend = backend
         self.active = 0             # id аккаунта, под которым сейчас работаем
         try:
-            self._list = json.loads(ACCOUNTS.read_text())
+            self._list = json.loads(ACCOUNTS.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             self._list = []
         backend.changed.connect(self._sync)

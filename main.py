@@ -4,6 +4,7 @@
 pip install "PySide6>=6.7"
 python3 main.py
 """
+import hashlib
 import json
 import mimetypes
 import os
@@ -16,8 +17,8 @@ from html import escape
 from pathlib import Path
 from urllib.parse import quote
 
-from PySide6.QtCore import (QByteArray, QCoreApplication, QFile, QIODevice, QObject, QPointF, QSettings, QStandardPaths, Qt,
-                            QTimer, QUrl, Property, Signal, Slot)
+from PySide6.QtCore import (QAbstractNativeEventFilter, QByteArray, QCoreApplication, QFile, QIODevice, QObject, QPointF,
+                            QSettings, QStandardPaths, Qt, QTimer, QUrl, Property, Signal, Slot)
 from PySide6.QtGui import (QAction, QClipboard, QColor, QFont, QFontDatabase, QGuiApplication, QIcon, QImageReader,
                            QPainter, QPixmap, QPolygonF, QWindow)
 from PySide6.QtNetwork import (QHttpMultiPart, QHttpPart, QLocalServer, QLocalSocket,
@@ -32,14 +33,24 @@ from recorder import Recorder
 from devices import Devices
 import calls
 mimetypes.add_type("image/webp", ".webp")
+mimetypes.add_type("image/png", ".png")
+mimetypes.add_type("image/jpeg", ".jpg")
+mimetypes.add_type("image/jpeg", ".jpeg")
 mimetypes.add_type("video/webm", ".webm")
+mimetypes.add_type("video/mp4", ".mp4")
+mimetypes.add_type("audio/mpeg", ".mp3")
+mimetypes.add_type("audio/mp4", ".m4a")
+mimetypes.add_type("audio/ogg", ".ogg")
+mimetypes.add_type("audio/opus", ".opus")
+mimetypes.add_type("audio/wav", ".wav")
 
 STICKER_BOT = -1            # чат с @stickers, как в веб-версии
 
 BASE = os.environ.get("MATSENGER_URL", "https://m.quadlegacy.cyou")
 SESSION = DATA / "session.json"
 OLD_SESSION = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "matsenger/session.json"
-FONTS = Path(__file__).resolve().parent / "fonts"
+RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
+FONTS = RES_DIR / "fonts"
 
 # Ключи приложения из MatSenger Core (https://m.quadlegacy.cyou/auth).
 # Если заполнить, при входе нужен только номер телефона.
@@ -174,7 +185,7 @@ class Backend(QObject):
         self._state = {"page": "login", "status": "", "error": "", "busy": False}
         self._reset()
         try:
-            data = json.loads(SESSION.read_text())
+            data = json.loads(SESSION.read_text(encoding="utf-8"))
             self.token, self.me = data["token"], data["user_id"]
             self.phone = data.get("phone", "")
             self._state["page"] = "main"
@@ -499,9 +510,13 @@ class Backend(QObject):
             self.phone = self.app.get("phone", "")
             SESSION.parent.mkdir(parents=True, exist_ok=True)
             # токен даёт полный доступ: файл читает только владелец
-            fd = os.open(SESSION, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                json.dump({"token": self.token, "user_id": self.me, "phone": self.phone}, f)
+            payload = json.dumps({"token": self.token, "user_id": self.me, "phone": self.phone}, ensure_ascii=False)
+            if os.name == "nt":
+                SESSION.write_text(payload, encoding="utf-8")
+            else:
+                fd = os.open(SESSION, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
             self.app = {}
             self._set(page="main")
             self._connect()
@@ -981,7 +996,7 @@ class Backend(QObject):
         if not paths and data.hasImage():
             image = QGuiApplication.clipboard().image()
             if not image.isNull():
-                self._pasted = self._pasted or tempfile.TemporaryDirectory(prefix="matsenger-")
+                self._pasted = self._pasted or tempfile.TemporaryDirectory(prefix="matsenger-", ignore_cleanup_errors=True)
                 path = os.path.join(self._pasted.name, f"image_{time.time_ns()}.png")
                 if image.save(path, "PNG"):
                     paths = [path]
@@ -1145,7 +1160,7 @@ class Backend(QObject):
             return path, 0, 0
         if max(image.width(), image.height()) > 2048:
             image = image.scaled(2048, 2048, Qt.KeepAspectRatio, Qt.SmoothTransformation)
-        self._prepared = self._prepared or tempfile.TemporaryDirectory(prefix="matsenger-stk-")
+        self._prepared = self._prepared or tempfile.TemporaryDirectory(prefix="matsenger-stk-", ignore_cleanup_errors=True)
         base = os.path.join(self._prepared.name, f"{Path(path).stem}_{time.time_ns()}")
         for ext, fmt in ((".webp", "WEBP"), (".png", "PNG")):
             if image.save(base + ext, fmt, 92):
@@ -1612,7 +1627,6 @@ import QtMultimedia
 import QtQuick.Effects
 import QtQuick.Layouts
 import QtQuick.Shapes
-import QtQuick.Shapes
 
 ApplicationWindow {
     id: win
@@ -2012,14 +2026,15 @@ ApplicationWindow {
     }
     function askWebApp(botId, botName, botUser, url) {
         if (!url) return
-        if (cfg.value("wa_trust_" + botId, false) === true) { backend.launchWebApp(botId, url); return }
+        const trusted = cfg.value("wa_trust_" + botId, false)
+        if (trusted === true || trusted === "true") { backend.launchWebApp(botId, url); return }
         waWarn.botId = botId; waWarn.url = url
         waWarnDesc.text = "MatSenger не ручается за содержимое сторонних WebApp. Приложению бота " + botName + (botUser ? " (@" + botUser + ")" : "") + " будут переданы ваше имя, username, ID и аватар.\n\n" + url
         waWarnSkip.checked = false; waWarn.open()
     }
     Connections { target: backend; function onGiftOpened(g) { win.openGift(g) } }
     Shortcut { sequence: "Escape"; enabled: win.selected.length > 0 && !forwardSheet.opened && !confirm.opened; onActivated: win.selected = [] }
-    Shortcut { sequence: "Ctrl+K"; enabled: backend.page === "main"; onActivated: search.forceActiveFocus() }
+    Shortcut { sequences: ["Ctrl+K", "Ctrl+Л"]; enabled: backend.page === "main"; onActivated: search.forceActiveFocus() }
     function stepReply(delta) {
         const m = backend.messages
         if (!m.length) return
@@ -3087,12 +3102,14 @@ ApplicationWindow {
                                         const own = backend.messages.filter(m => m.canEdit && m.mine && m.text !== "")
                                         if (own.length) { win.startEdit(own[own.length - 1]); event.accepted = true; return }
                                     }
-                                    // 0x41C: клавиша V в русской раскладке
+                                    // 0x41C/0x43C: клавиша V (М/м) в русской раскладке; VK_V (0x56) на Windows
+                                    const isV = event.key === Qt.Key_V || event.key === 0x41C || event.key === 0x43C
+                                                || (Qt.platform.os === "windows" && event.nativeVirtualKey === 0x56)
                                     const paste = event.matches(StandardKey.Paste)
-                                                  || ((event.modifiers & Qt.ControlModifier) && event.key === 0x41C)
+                                                  || ((event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.AltModifier) && isV)
                                     if (paste) {
                                         if (backend.pasteFiles()) event.accepted = true
-                                        else if (event.key === 0x41C) { input.paste(); event.accepted = true }
+                                        else if (!event.matches(StandardKey.Paste)) { input.paste(); event.accepted = true }
                                     } else if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && (cfg.ctrlSend ? (event.modifiers & Qt.ControlModifier) : !(event.modifiers & Qt.ShiftModifier))) {
                                         composer.submit(); event.accepted = true
                                     }
@@ -3183,7 +3200,7 @@ ApplicationWindow {
         function setZoom(z) { zoom = Math.max(1, Math.min(8, z)); if (zoom === 1) { panX = 0; panY = 0 } }
         // только при открытии подбираем размер окна под пропорции фото
         function fit() {
-            if (sized || big || pic.status !== Image.Ready) return
+            if (sized || big || !screen || pic.status !== Image.Ready) return
             sized = true
             const k = Math.min(1, screen.width * 0.75 / pic.implicitWidth, (screen.height * 0.75 - 96) / pic.implicitHeight)
             width = Math.max(minimumWidth, pic.implicitWidth * k + 16); height = Math.max(minimumHeight, pic.implicitHeight * k + 96)
@@ -5693,7 +5710,10 @@ if HAS_WEBENGINE:
     class _SafeWebPage(QWebEnginePage):
         def __init__(self, profile, parent=None):
             super().__init__(profile, parent)
-            self.featurePermissionRequested.connect(self._deny_perm)
+            if hasattr(self, "permissionRequested"):
+                self.permissionRequested.connect(lambda p: p.deny())
+            else:
+                self.featurePermissionRequested.connect(self._deny_perm)
 
         def _deny_perm(self, origin, feature):
             self.setFeaturePermission(origin, feature, QWebEnginePage.PermissionDeniedByUser)
@@ -5822,6 +5842,10 @@ if HAS_WEBENGINE:
             self._view.load(u)
             root.addWidget(self._view, 1)
 
+        def showEvent(self, event):
+            super().showEvent(event)
+            _win_set_dark_titlebar(self.winId(), True)
+
         def _open_bot(self):
             self._backend.openBotById(self._bot_id)
             if self._main_window:
@@ -5861,13 +5885,158 @@ class WebAppManager(QObject):
 # WEBAPP-DESKTOP v1 END -------------------------------------------------------
 
 
+
+def _instance_name():
+    if hasattr(os, "getuid"):
+        return f"matsenger-{os.getuid()}"
+    raw = os.environ.get("USERDOMAIN", "") + "\\" + (os.environ.get("USERNAME") or os.environ.get("USER") or "user")
+    return "matsenger-" + hashlib.sha1(raw.encode("utf-8", errors="ignore")).hexdigest()[:12]
+
+
+def _win_set_dark_titlebar(hwnd, dark=True):
+    if sys.platform != "win32" or not hwnd:
+        return
+    try:
+        import ctypes
+        val = ctypes.c_int(1 if dark else 0)
+        dwm = ctypes.windll.dwmapi
+        h = ctypes.c_void_p(int(hwnd))
+        if dwm.DwmSetWindowAttribute(h, 20, ctypes.byref(val), ctypes.sizeof(val)) != 0:
+            dwm.DwmSetWindowAttribute(h, 19, ctypes.byref(val), ctypes.sizeof(val))
+    except Exception:
+        pass
+
+
+def _win_prepare_frameless(window):
+    """Разрешает сворачивание по клику в панели задач без добавления рамки/заголовка."""
+    if sys.platform != "win32" or window is None:
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.windll.user32
+        get_style = getattr(user32, "GetWindowLongPtrW", user32.GetWindowLongW)
+        set_style = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        get_style.argtypes = [wintypes.HWND, ctypes.c_int]
+        get_style.restype = ctypes.c_ssize_t
+        set_style.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+        set_style.restype = ctypes.c_ssize_t
+        user32.SetWindowPos.argtypes = [
+            wintypes.HWND, wintypes.HWND,
+            ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.SetWindowPos.restype = wintypes.BOOL
+        hwnd = wintypes.HWND(int(window.winId()))
+        GWL_STYLE = -16
+        WS_MINIMIZEBOX = 0x00020000
+        WS_MAXIMIZEBOX = 0x00010000
+        SWP_FLAGS = 0x0002 | 0x0001 | 0x0004 | 0x0020 | 0x0010
+        style = get_style(hwnd, GWL_STYLE)
+        if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) != (WS_MINIMIZEBOX | WS_MAXIMIZEBOX):
+            set_style(hwnd, GWL_STYLE, style | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)
+            user32.SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FLAGS)
+    except Exception:
+        pass
+
+
+class _WinFramelessFilter(QAbstractNativeEventFilter):
+    """Ограничивает showMaximized() у безрамочных окон рабочей областью монитора (не перекрывая панель задач)."""
+
+    def __init__(self):
+        super().__init__()
+        import ctypes
+        from ctypes import wintypes
+
+        class _POINT(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_long), ("y", ctypes.c_long)]
+
+        class _MINMAXINFO(ctypes.Structure):
+            _fields_ = [
+                ("ptReserved", _POINT),
+                ("ptMaxSize", _POINT),
+                ("ptMaxPosition", _POINT),
+                ("ptMinTrackSize", _POINT),
+                ("ptMaxTrackSize", _POINT),
+            ]
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", ctypes.c_long),
+                ("top", ctypes.c_long),
+                ("right", ctypes.c_long),
+                ("bottom", ctypes.c_long),
+            ]
+
+        class _MONITORINFO(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", _RECT),
+                ("rcWork", _RECT),
+                ("dwFlags", wintypes.DWORD),
+            ]
+
+        self._ctypes = ctypes
+        self._wintypes = wintypes
+        self._MINMAXINFO = _MINMAXINFO
+        self._MONITORINFO = _MONITORINFO
+        self._user32 = ctypes.windll.user32
+        self._user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        self._user32.MonitorFromWindow.restype = wintypes.HMONITOR
+        self._user32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO)]
+        self._user32.GetMonitorInfoW.restype = wintypes.BOOL
+        self._styled = set()
+
+    def nativeEventFilter(self, eventType, message):
+        try:
+            if eventType not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+                return False, 0
+            msg = self._wintypes.MSG.from_address(int(message))
+            if msg.message != 0x0024 or not msg.hWnd:  # WM_GETMINMAXINFO
+                return False, 0
+            hwnd_int = int(msg.hWnd)
+            target = None
+            for w in QGuiApplication.topLevelWindows():
+                if w.visibility() != QWindow.Hidden and (w.flags() & Qt.FramelessWindowHint) and int(w.winId()) == hwnd_int:
+                    target = w
+                    break
+            if target is None:
+                return False, 0
+            if hwnd_int not in self._styled:
+                self._styled.add(hwnd_int)
+                QTimer.singleShot(0, lambda win_=target: _win_prepare_frameless(win_))
+            mon = self._user32.MonitorFromWindow(msg.hWnd, 2)  # MONITOR_DEFAULTTONEAREST
+            if not mon:
+                return False, 0
+            mi = self._MONITORINFO()
+            mi.cbSize = self._ctypes.sizeof(self._MONITORINFO)
+            if not self._user32.GetMonitorInfoW(mon, self._ctypes.byref(mi)):
+                return False, 0
+            mmi = self._MINMAXINFO.from_address(int(msg.lParam))
+            mmi.ptMaxPosition.x = mi.rcWork.left - mi.rcMonitor.left
+            mmi.ptMaxPosition.y = mi.rcWork.top - mi.rcMonitor.top
+            mmi.ptMaxSize.x = mi.rcWork.right - mi.rcWork.left
+            mmi.ptMaxSize.y = mi.rcWork.bottom - mi.rcWork.top
+            return False, 0
+        except Exception:
+            return False, 0
+
+
 def main():
     if HAS_WEBENGINE:
         QCoreApplication.setAttribute(Qt.AA_ShareOpenGLContexts)
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("MatSenger.Desktop")
+        except Exception:
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName("MatSenger")
     app.setOrganizationName("MatSenger")
     app.setWindowIcon(app_icon())
+    win_filter = _WinFramelessFilter() if sys.platform == "win32" else None
+    if win_filter:
+        app.installNativeEventFilter(win_filter)
     QQuickStyle.setStyle("Basic")
     for name in ("RobotoFlex.ttf", "MaterialSymbolsRounded.ttf"):
         if QFontDatabase.addApplicationFont(str(FONTS / name)) < 0:
@@ -5877,7 +6046,7 @@ def main():
     app.setFont(font)
 
     # второй запуск не создаёт копию, а показывает уже открытое окно
-    instance = f"matsenger-{os.getuid()}"
+    instance = _instance_name()
     probe = QLocalSocket()
     probe.connectToServer(instance)
     if probe.waitForConnected(300):
@@ -5900,13 +6069,17 @@ def main():
     if not engine.rootObjects():
         sys.exit(1)
     window = engine.rootObjects()[0]
+    _win_prepare_frameless(window)
     wa_manager = WebAppManager(backend, window)
     tray = Tray(app, backend, window) if backend.has_tray else None
     if not tray:
         print("Системный трей недоступен: окно будет закрываться как обычно", file=sys.stderr)
 
     def wake():
-        server.nextPendingConnection()
+        conn = server.nextPendingConnection()
+        if conn:
+            conn.disconnectFromServer()
+            conn.deleteLater()
         if tray:
             tray.open()
         else:

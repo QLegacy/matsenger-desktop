@@ -250,7 +250,26 @@ class CallWindow(QWebEngineView):
             if data == "done":
                 self.close()
 
+    def showEvent(self, event):
+        super().showEvent(event)
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                hwnd = ctypes.c_void_p(int(self.winId()))
+                val = ctypes.c_int(1)
+                dwm = ctypes.windll.dwmapi
+                if dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val)) != 0:
+                    dwm.DwmSetWindowAttribute(hwnd, 19, ctypes.byref(val), ctypes.sizeof(val))
+            except Exception:
+                pass
+
     def closeEvent(self, event):
+        # на Windows освобождаем камеру/микрофон сразу при закрытии крестиком
+        try:
+            if self.ready:
+                self.page().runJavaScript("try{stream?.getTracks().forEach(t=>t.stop());pc?.close()}catch(e){}")
+        except Exception:
+            pass
         # окно закрыли крестиком: собеседнику тоже надо сообщить
         if self.state != "done" and self.calls.window is self:
             self.calls.send({"to": self.cfg["peer"], "call_id": self.cfg["id"],

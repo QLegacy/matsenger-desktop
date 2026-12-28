@@ -19,7 +19,7 @@ PHOTOS = {"6504ac98c2": "zexchek", "83b13d956e": "tola", "ad46036a80": "Sksddj"}
 CHEEKS = {"6504ac98c2": [0.34, 0.45, 0.66, 0.45], "83b13d956e": [0.34, 0.45, 0.66, 0.45],
           "ad46036a80": [0.34, 0.45, 0.66, 0.45]}
 CHANCE = 0.15                   # шанс увидеть тилькайо без флага
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
 CACHE = DATA / "tilcayo"
 
 
@@ -109,7 +109,8 @@ class Splash(QObject):
     def _request(self, url):
         request = QNetworkRequest(QUrl(url))
         request.setTransferTimeout(8000)
-        request.setHeader(QNetworkRequest.UserAgentHeader, "MatSenger-Linux/" + VERSION)
+        ua_os = "Windows" if sys.platform == "win32" else ("macOS" if sys.platform == "darwin" else "Linux")
+        request.setHeader(QNetworkRequest.UserAgentHeader, f"MatSenger-{ua_os}/{VERSION}")
         return self.backend.net.get(request)
 
     # ---------- обновления ----------
@@ -193,7 +194,9 @@ class Splash(QObject):
     # ---------- тилькайо ----------
     def _load_photo(self):
         # свой вырезанный вариант рядом с клиентом важнее автоматического
-        for path, cut in ((os.path.join(HERE, "tilcayo", self.name + ".png"), True),
+        exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else HERE
+        for path, cut in ((os.path.join(exe_dir, "tilcayo", self.name + ".png"), True),
+                          (os.path.join(HERE, "tilcayo", self.name + ".png"), True),
                           (str(CACHE / (self.name + "-cut.png")), True)):
             if os.path.isfile(path):
                 return self._got_photo(path, cut)
@@ -235,7 +238,9 @@ class Splash(QObject):
         if self._about_photo or self._about_loading:
             return
         name = "30a9d25b86"
-        for path, cut in ((os.path.join(HERE, "tilcayo", name + ".png"), True),
+        exe_dir = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else HERE
+        for path, cut in ((os.path.join(exe_dir, "tilcayo", name + ".png"), True),
+                          (os.path.join(HERE, "tilcayo", name + ".png"), True),
                           (str(CACHE / (name + "-cut.png")), True)):
             if os.path.isfile(path):
                 return self._got_about_photo(path, cut)
@@ -726,4 +731,4 @@ def load(engine, qml, backend):
     engine._splash = Splash(backend, "--jumping-tilcayo" in sys.argv)
     engine.rootContext().setContextProperty("splash", engine._splash)
     body = qml.rstrip()
-    engine.loadData((body[:-1] + ABOUT_CAT_OVERLAY + OVERLAY + "}\n").encode())
+    engine.loadData((body[:-1] + ABOUT_CAT_OVERLAY + OVERLAY + "}\n").encode("utf-8"))
