@@ -1,21 +1,31 @@
-name: Build Windows
+name: Build & Release
 
 on:
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Опубликовать GitHub Release"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
 
+permissions:
+  contents: write
+
 jobs:
   build-windows:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          
+
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
@@ -47,14 +57,72 @@ jobs:
           }
           & $iscc "/DAppVersion=${{ steps.ver.outputs.version }}" "windows\matsenger.iss"
 
-      - name: Upload portable artifact
+      - name: Upload Windows portable artifact
         uses: actions/upload-artifact@v4
         with:
           name: MatSenger-Windows-portable
           path: MatSenger-Windows-*-portable.zip
 
-      - name: Upload installer artifact
+      - name: Upload Windows installer artifact
         uses: actions/upload-artifact@v4
         with:
           name: MatSenger-Windows-installer
           path: dist-installer/*.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system libs & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libxcb-cursor0 libnss3
+          python -m pip install --upgrade pip
+          pip install "PySide6>=6.7" pyinstaller
+
+      - name: Read app version
+        id: ver
+        run: |
+          v=$(python -c "import re, pathlib; m = re.search(r'VERSION\s*=\s*.([0-9]+(?:\.[0-9]+)*)', pathlib.Path('splash.py').read_text(encoding='utf-8')); print(m.group(1) if m else '1.0')")
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      - name: Build with PyInstaller (--onedir --windowed)
+        run: pyinstaller --noconfirm --clean windows/matsenger.spec
+
+      - name: Pack Linux tar.gz
+        run: tar -C dist -czf "MatSenger-Linux-${{ steps.ver.outputs.version }}-x86_64.tar.gz" MatSenger
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MatSenger-Linux-portable
+          path: MatSenger-Linux-*-x86_64.tar.gz
+
+  release:
+    needs: [build-windows, build-linux]
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.create_release == true
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-files
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.build-linux.outputs.version) }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* --title "MatSenger $TAG" --generate-notes
+          fi
