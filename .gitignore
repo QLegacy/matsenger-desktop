@@ -20,3 +20,4 @@ venv/
 *.bak
 *.bak_*
 patch*.py
+*.before-*
