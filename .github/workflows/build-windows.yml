@@ -119,10 +119,11 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           TAG="${{ github.ref_type == 'tag' && github.ref_name || format('v{0}', needs.build-linux.outputs.version) }}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-files/* --clobber
           else
-            gh release create "$TAG" release-files/* --title "MatSenger $TAG" --generate-notes
+            gh release create "$TAG" release-files/* --target "${{ github.sha }}" --title "MatSenger $TAG" --generate-notes
           fi
