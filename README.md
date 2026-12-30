@@ -14,6 +14,11 @@
 
 ## Установка и запуск
 
+### 1. Через исполняемый файл
+
+Перейдите в вкладку [Releases](github.com/QLegacy/matsenger-desktop/releases), выберите последнюю версию, установите.
+
+### 2. Через Python
 Требуется Python 3.10+ и `PySide6>=6.7`:
 
 ```bash
